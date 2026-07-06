@@ -250,11 +250,22 @@ pub(crate) fn compact_diff(diff: &str, max_lines: usize) -> String {
             removed = 0;
             in_hunk = false;
         } else if line.starts_with("@@") {
-            // New hunk
+            // New hunk. A well-formed unified-diff hunk header has a
+            // closing "@@" delimiter (`@@ -a,b +c,d @@ [context]`). If a
+            // second "@@" isn't found (malformed/truncated header), don't
+            // synthesize an empty "@@  @@" that throws away whatever the
+            // line actually said - pass it through unmodified instead.
             in_hunk = true;
             hunk_lines = 0;
-            let hunk_info = line.split("@@").nth(1).unwrap_or("").trim();
-            result.push(format!("  @@ {} @@", hunk_info));
+            match line.match_indices("@@").nth(1) {
+                Some((end, _)) => {
+                    let hunk_info = line[2..end].trim();
+                    result.push(format!("  @@ {} @@", hunk_info));
+                }
+                None => {
+                    result.push(format!("  {}", line));
+                }
+            }
         } else if in_hunk {
             if line.starts_with('+') && !line.starts_with("+++") {
                 added += 1;
@@ -417,13 +428,22 @@ fn format_status_output(porcelain: &str) -> String {
     let mut staged_files = Vec::new();
     let mut modified_files = Vec::new();
     let mut untracked_files = Vec::new();
+    // Lines that don't look like well-formed `git status --porcelain`
+    // entries (too short, or a byte offset landing mid-multibyte-char) -
+    // rather than silently dropping them, surface them verbatim so no
+    // status information is ever lost to a parsing assumption.
+    let mut unparsed_lines: Vec<&str> = Vec::new();
 
     for line in lines.iter().skip(1) {
-        if line.len() < 3 {
-            continue;
-        }
-        let status = line.get(0..2).unwrap_or("  ");
-        let file = line.get(3..).unwrap_or("");
+        // A well-formed porcelain entry is at least "XY " (2-char status +
+        // separator) followed by a path, i.e. >= 3 bytes.
+        let (status, file) = match (line.len() >= 3, line.get(0..2), line.get(3..)) {
+            (true, Some(status), Some(file)) => (status, file),
+            _ => {
+                unparsed_lines.push(line);
+                continue;
+            }
+        };
 
         match status.chars().next().unwrap_or(' ') {
             'M' | 'A' | 'D' | 'R' | 'C' => {
@@ -481,6 +501,13 @@ fn format_status_output(porcelain: &str) -> String {
 
     if conflicts > 0 {
         output.push_str(&format!("⚠️  Conflicts: {} files\n", conflicts));
+    }
+
+    if !unparsed_lines.is_empty() {
+        output.push_str("❓ Unparsed:\n");
+        for l in &unparsed_lines {
+            output.push_str(&format!("   {}\n", l));
+        }
     }
 
     output.trim_end().to_string()
@@ -715,6 +742,7 @@ fn run_commit(message: &str, verbose: u8) -> Result<()> {
             if !stdout.trim().is_empty() {
                 eprintln!("{}", stdout);
             }
+            crate::utils::exit_with_status(output.status);
         }
     }
 
@@ -777,6 +805,7 @@ fn run_push(args: &[String], verbose: u8) -> Result<()> {
         if !stdout.trim().is_empty() {
             eprintln!("{}", stdout);
         }
+        crate::utils::exit_with_status(output.status);
     }
 
     Ok(())
@@ -862,6 +891,7 @@ fn run_pull(args: &[String], verbose: u8) -> Result<()> {
         if !stdout.trim().is_empty() {
             eprintln!("{}", stdout);
         }
+        crate::utils::exit_with_status(output.status);
     }
 
     Ok(())
@@ -914,6 +944,7 @@ fn run_branch(args: &[String], verbose: u8) -> Result<()> {
             if !stdout.trim().is_empty() {
                 eprintln!("{}", stdout);
             }
+            crate::utils::exit_with_status(output.status);
         }
         return Ok(());
     }
@@ -1018,7 +1049,7 @@ fn run_fetch(args: &[String], verbose: u8) -> Result<()> {
         if !stderr.trim().is_empty() {
             eprintln!("{}", stderr);
         }
-        return Ok(());
+        crate::utils::exit_with_status(output.status);
     }
 
     // Count new refs from stderr (git fetch outputs to stderr)
@@ -1118,6 +1149,10 @@ fn run_stash(subcommand: Option<&str>, args: &[String], verbose: u8) -> Result<(
                 &combined,
                 &msg,
             );
+
+            if !output.status.success() {
+                crate::utils::exit_with_status(output.status);
+            }
         }
         _ => {
             // Default: git stash (push)
@@ -1150,6 +1185,10 @@ fn run_stash(subcommand: Option<&str>, args: &[String], verbose: u8) -> Result<(
             };
 
             timer.track("git stash", "rtk git stash", &combined, &msg);
+
+            if !output.status.success() {
+                crate::utils::exit_with_status(output.status);
+            }
         }
     }
 
@@ -1220,6 +1259,7 @@ fn run_worktree(args: &[String], verbose: u8) -> Result<()> {
             if !stderr.trim().is_empty() {
                 eprintln!("{}", stderr);
             }
+            crate::utils::exit_with_status(output.status);
         }
         return Ok(());
     }
@@ -1520,5 +1560,53 @@ no changes added to commit (use "git add" and/or "git commit -a")
         let porcelain = "## main\nA  🎉-party.txt\n M 日本語ファイル.rs\n";
         let result = format_status_output(porcelain);
         assert!(result.contains("📌 main"));
+    }
+
+    #[test]
+    fn test_format_status_output_malformed_line_passthrough() {
+        // A malformed porcelain line (too short to contain a status field +
+        // separator) must be surfaced verbatim, not silently dropped.
+        let porcelain = "## main\n M src/main.rs\nXY\n";
+        let result = format_status_output(porcelain);
+        assert!(result.contains("📌 main"));
+        assert!(result.contains("src/main.rs"));
+        assert!(
+            result.contains("❓ Unparsed:"),
+            "malformed line should be surfaced, got: {result}"
+        );
+        assert!(result.contains("XY"), "malformed line content preserved");
+    }
+
+    #[test]
+    fn test_format_status_output_well_formed_still_works_after_fix() {
+        // Regression guard: ensure the length-validation change didn't
+        // break normal well-formed parsing.
+        let porcelain = "## main\n?? new.txt\n";
+        let result = format_status_output(porcelain);
+        assert!(result.contains("❓ Untracked: 1 files"));
+        assert!(result.contains("new.txt"));
+        assert!(!result.contains("Unparsed"));
+    }
+
+    #[test]
+    fn test_compact_diff_malformed_hunk_header_passthrough() {
+        // A hunk header missing its closing "@@" (malformed/truncated
+        // input) must be passed through verbatim instead of being replaced
+        // with an empty "@@  @@" that discards the original text.
+        let diff = "diff --git a/foo.rs b/foo.rs\n--- a/foo.rs\n+++ b/foo.rs\n@@ garbled header without closing marker\n fn main() {\n";
+        let result = compact_diff(diff, 100);
+        assert!(result.contains("foo.rs"));
+        assert!(
+            result.contains("@@ garbled header without closing marker"),
+            "malformed hunk header should be preserved verbatim, got: {result}"
+        );
+        assert!(!result.contains("@@  @@"));
+    }
+
+    #[test]
+    fn test_compact_diff_well_formed_hunk_header_still_works() {
+        let diff = "diff --git a/foo.rs b/foo.rs\n--- a/foo.rs\n+++ b/foo.rs\n@@ -1,3 +1,4 @@\n fn main() {\n+    println!(\"hi\");\n }\n";
+        let result = compact_diff(diff, 100);
+        assert!(result.contains("@@ -1,3 +1,4 @@"));
     }
 }
