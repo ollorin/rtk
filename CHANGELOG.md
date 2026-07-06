@@ -5,6 +5,17 @@ All notable changes to rtk (Rust Token Killer) will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.16.1] (fork: ollorin/rtk, branch fix/proxy-robustness)
+
+### Bug Fixes
+
+* **grep:** accept standard `-A`/`-B`/`-C` context flags (attached or separate numeric arg) before the positional pattern; previously failed with clap's "unexpected argument '-A' found"
+* **grep:** add first-class `--include`/`--exclude` glob options and a no-op `-r`/`--recursive` compatibility flag; a naive `-r --include=*.js` passthrough to ripgrep silently broke because rg's own `-r` means `--replace <TEXT>`, not "recursive", so it swallowed `--include=...` as replacement text and dropped the glob filter entirely
+* **grep:** switch to `rg --json` output parsing so match vs. context lines are distinguished reliably (rendered with `:`/`-` separators like native grep) instead of fragile text-separator sniffing; also fixes the system-`grep` fallback path to forward `--include`/`--exclude` (previously silently ignored when `rg` wasn't installed)
+* **grep/utils:** eliminate all remaining byte-index string slicing that could panic with "byte index N is not a char boundary" on multibyte UTF-8 content (em-dashes, box-drawing characters, emoji): `gain.rs` command-name truncation, `find_cmd.rs` directory-path truncation, `container.rs` image-name truncation, and an out-of-bounds slice in `prisma_cmd.rs`'s migration-name extraction; added a shared `utils::truncate_suffix` helper
+* **core:** restore default SIGPIPE disposition at startup on Unix so piping large output into a command that closes the pipe early (e.g. `rtk proxy <big output> | head`) terminates cleanly via the signal instead of panicking/aborting (SIGABRT) inside `print!`/`println!`
+* **hooks:** stop `rtk-rewrite.sh` from rewriting `find` invocations that use flags `rtk find`'s simplified glob-based interface can't represent (`-maxdepth`, `-name`, `-type`, `-exec`, ...) — previously silently broken (e.g. `-maxdepth 2` was misparsed as rtk find's own `-m`/`--max` short option)
+
 ## [0.16.0](https://github.com/rtk-ai/rtk/compare/v0.15.4...v0.16.0) (2026-02-14)
 
 
