@@ -51,6 +51,13 @@ pub fn run_err(command: &str, verbose: u8) -> Result<()> {
 
     println!("{}", rtk);
     timer.track(command, "rtk run-err", &raw, &rtk);
+
+    // Propagate the proxied command's exit status: rtk's job is to compact
+    // the output, not to hide whether the underlying command succeeded.
+    if !output.status.success() {
+        crate::utils::exit_with_status(output.status);
+    }
+
     Ok(())
 }
 
@@ -84,6 +91,13 @@ pub fn run_test(command: &str, verbose: u8) -> Result<()> {
     let summary = extract_test_summary(&raw, command);
     println!("{}", summary);
     timer.track(command, "rtk run-test", &raw, &summary);
+
+    // Propagate the test command's exit status: a summarized "FAILURES"
+    // section is useless to CI/automation if rtk still reports success.
+    if !output.status.success() {
+        crate::utils::exit_with_status(output.status);
+    }
+
     Ok(())
 }
 

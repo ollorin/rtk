@@ -7,7 +7,7 @@
 
 use anyhow::{Context, Result};
 use regex::Regex;
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 
 /// Tronque une chaîne à `max_len` caractères avec "..." si nécessaire.
 ///
@@ -213,6 +213,40 @@ pub fn detect_package_manager() -> &'static str {
     } else {
         "npm"
     }
+}
+
+/// Exit the process with an explicit exit code.
+///
+/// Centralizes rtk's "we already printed output, now propagate the
+/// proxied/inner command's exit status" pattern in one place, so every
+/// subcommand that proxies a child process (or synthesizes an equivalent
+/// exit code, like `diff -q`) signals failure the same way instead of
+/// silently returning `Ok(())` and letting rtk exit 0 regardless of what
+/// actually happened.
+///
+/// # Examples
+/// ```no_run
+/// use rtk::utils::exit_with_code;
+/// exit_with_code(1);
+/// ```
+pub fn exit_with_code(code: i32) -> ! {
+    std::process::exit(code);
+}
+
+/// Exit the process with the same code as a completed child [`ExitStatus`].
+///
+/// Falls back to exit code 1 if the child has no exit code (e.g. it was
+/// terminated by a signal on Unix), matching the convention used elsewhere
+/// in rtk (`status.code().unwrap_or(1)`).
+///
+/// # Examples
+/// ```no_run
+/// use rtk::utils::exit_with_status;
+/// let status = std::process::Command::new("true").status().unwrap();
+/// exit_with_status(status);
+/// ```
+pub fn exit_with_status(status: ExitStatus) -> ! {
+    exit_with_code(status.code().unwrap_or(1));
 }
 
 /// Build a Command using the detected package manager's exec mechanism.
