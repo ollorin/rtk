@@ -307,7 +307,9 @@ fn filter_migrate_status(output: &str) -> String {
             applied_count += 1;
             if latest_migration.is_empty() && line.contains("202") {
                 if let Some(pos) = line.find("202") {
-                    let end = line[pos..].find(|c: char| c.is_whitespace()).unwrap_or(20);
+                    let end = line[pos..]
+                        .find(|c: char| c.is_whitespace())
+                        .unwrap_or(line.len() - pos);
                     latest_migration = line[pos..pos + end].to_string();
                 }
             }
@@ -478,5 +480,27 @@ CREATE INDEX "session_status_idx" ON "Session"("status");
     fn test_extract_number() {
         assert_eq!(extract_number("42 models generated"), Some(42));
         assert_eq!(extract_number("no numbers here"), None);
+    }
+
+    #[test]
+    fn test_filter_migrate_status_short_trailing_migration_no_panic() {
+        // Regression test: when the migration id is the LAST token on the
+        // line (no trailing whitespace) and shorter than the old hardcoded
+        // `unwrap_or(20)` fallback, slicing `line[pos..pos+20]` panicked
+        // with "byte index out of bounds" since the line has fewer than
+        // pos+20 bytes remaining.
+        let output = "applied 202401011";
+        let result = filter_migrate_status(output);
+        assert!(result.contains("202401011"));
+        assert!(result.contains("1 applied"));
+    }
+
+    #[test]
+    fn test_filter_migrate_status_normal() {
+        let output = "Migration 20260128123045_init applied\napplied\npending\n";
+        let result = filter_migrate_status(output);
+        assert!(result.contains("20260128123045_init"));
+        assert!(result.contains("2 applied"));
+        assert!(result.contains("1 pending"));
     }
 }

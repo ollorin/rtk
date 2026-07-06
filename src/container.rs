@@ -134,11 +134,7 @@ fn docker_images(_verbose: u8) -> Result<()> {
         if !parts.is_empty() {
             let image = parts[0];
             let size = parts.get(1).unwrap_or(&"");
-            let short = if image.len() > 40 {
-                format!("...{}", &image[image.len() - 37..])
-            } else {
-                image.to_string()
-            };
+            let short = crate::utils::truncate_suffix(image, 40);
             rtk.push_str(&format!("  {} [{}]\n", short, size));
         }
     }

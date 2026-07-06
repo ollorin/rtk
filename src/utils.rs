@@ -33,6 +33,29 @@ pub fn truncate(s: &str, max_len: usize) -> String {
     }
 }
 
+/// Tronque une chaîne à `max_len` caractères en conservant le SUFFIXE
+/// (préfixé par "...") plutôt que le préfixe. Char-boundary safe: opère
+/// sur des `char`, jamais sur des index d'octets bruts.
+///
+/// # Examples
+/// ```
+/// use rtk::utils::truncate_suffix;
+/// assert_eq!(truncate_suffix("/a/b/c/very/long/path", 10), "...ng/path");
+/// assert_eq!(truncate_suffix("short", 10), "short");
+/// ```
+pub fn truncate_suffix(s: &str, max_len: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= max_len {
+        s.to_string()
+    } else if max_len < 3 {
+        "...".to_string()
+    } else {
+        let keep = max_len - 3;
+        let start = chars.len() - keep;
+        format!("...{}", chars[start..].iter().collect::<String>())
+    }
+}
+
 /// Supprime les codes ANSI d'une chaîne (couleurs, styles).
 ///
 /// # Arguments
@@ -396,4 +419,30 @@ mod tests {
         assert!(result.ends_with("..."));
     }
 
+    #[test]
+    fn test_truncate_suffix_short_string() {
+        assert_eq!(truncate_suffix("short", 10), "short");
+    }
+
+    #[test]
+    fn test_truncate_suffix_long_string() {
+        // "/a/b/c/very/long/path" truncated to keep last 7 chars + "..."
+        let result = truncate_suffix("/a/b/c/very/long/path", 10);
+        assert_eq!(result, "...ng/path");
+        assert!(result.chars().count() <= 10);
+    }
+
+    #[test]
+    fn test_truncate_suffix_does_not_panic_on_multibyte() {
+        // Em-dashes, box-drawing chars, emoji straddling the cut boundary
+        let path = "/Users/dev/proj—em—dash/dir/────/📁emoji/nested/file.rs";
+        let result = truncate_suffix(path, 20);
+        assert!(result.starts_with("..."));
+        assert!(result.chars().count() <= 20);
+    }
+
+    #[test]
+    fn test_truncate_suffix_edge_case_small_max() {
+        assert_eq!(truncate_suffix("hello world", 2), "...");
+    }
 }

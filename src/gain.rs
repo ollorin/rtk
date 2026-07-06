@@ -64,11 +64,7 @@ pub fn run(
                 "Command", "Count", "Saved", "Avg%", "Time"
             );
             for (cmd, count, saved, pct, avg_time) in &summary.by_command {
-                let cmd_short = if cmd.len() > 18 {
-                    format!("{}...", &cmd[..15])
-                } else {
-                    cmd.clone()
-                };
+                let cmd_short = crate::utils::truncate(cmd, 18);
                 println!(
                     "{:<20} {:>6} {:>10} {:>7.1}% {:>8}",
                     cmd_short,
@@ -95,11 +91,7 @@ pub fn run(
                 println!("────────────────────────────────────────");
                 for rec in recent {
                     let time = rec.timestamp.format("%m-%d %H:%M");
-                    let cmd_short = if rec.rtk_cmd.len() > 25 {
-                        format!("{}...", &rec.rtk_cmd[..22])
-                    } else {
-                        rec.rtk_cmd.clone()
-                    };
+                    let cmd_short = crate::utils::truncate(&rec.rtk_cmd, 25);
                     println!(
                         "{} {:<25} -{:.0}% ({})",
                         time,

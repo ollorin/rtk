@@ -95,7 +95,9 @@ fn filter_supabase_start(output: &str) -> String {
             if line.contains("anon key:") || line.contains("service_role key:") {
                 let parts: Vec<&str> = line.split(':').collect();
                 if parts.len() >= 2 {
-                    format!("{}: {}...", parts[0], &parts[1].trim()[..20.min(parts[1].trim().len())])
+                    let key_val = parts[1].trim();
+                    let key_preview: String = key_val.chars().take(20).collect();
+                    format!("{}: {}...", parts[0], key_preview)
                 } else {
                     line.clone()
                 }

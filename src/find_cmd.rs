@@ -140,11 +140,7 @@ pub fn run(
         }
 
         let files_in_dir = &by_dir[dir];
-        let dir_display = if dir.len() > 50 {
-            format!("...{}", &dir[dir.len() - 47..])
-        } else {
-            dir.clone()
-        };
+        let dir_display = crate::utils::truncate_suffix(dir, 50);
 
         let remaining_budget = max_results - shown;
         if files_in_dir.len() <= remaining_budget {
@@ -278,6 +274,27 @@ mod tests {
         // With max=2, should not error
         let result = run("*.rs", "src", 2, "f", 0);
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn find_dir_display_multibyte_no_panic() {
+        // Regression test: dir path > 50 bytes containing multibyte chars
+        // (em-dashes, box-drawing, emoji) near the truncation boundary used
+        // to panic with "byte index N is not a char boundary".
+        use std::fs;
+        let base = std::env::temp_dir().join(format!(
+            "rtk-find-multibyte-test-{}",
+            std::process::id()
+        ));
+        let nested = base.join("a—em—dash-dir/very─long─path/📁emoji/nested/deep");
+        let _ = fs::create_dir_all(&nested);
+        let file_path = nested.join("file.rs");
+        let _ = fs::write(&file_path, "// test\n");
+
+        let result = run("*.rs", base.to_str().unwrap(), 100, "f", 0);
+        assert!(result.is_ok());
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
