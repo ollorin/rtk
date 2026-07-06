@@ -5,6 +5,21 @@ All notable changes to rtk (Rust Token Killer) will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.16.2] (fork: ollorin/rtk, branch fix/proxy-robustness)
+
+### Bug Fixes
+
+* **runner:** `rtk err`/`rtk test` used to return `Ok(())` even when the proxied command failed, so rtk always exited 0 regardless of whether the underlying command actually succeeded or failed - now propagates the child's exit code after printing the compacted summary
+* **summary/wget/lint:** same exit-code-hiding class fixed across the rest of rtk's "run a child process and report on it" subcommands: `rtk summary`, `rtk wget`/`rtk wget -O -` (including a linter that was terminated by a signal, e.g. OOM-killed), and `rtk lint` (eslint/ruff/pylint/mypy) now all propagate a non-zero exit code instead of always reporting success
+* **git:** `rtk git commit`, `push`, `pull`, `branch` (rename/delete), `fetch`, `stash` (push/pop/apply/drop), and `worktree` (add/remove/...) printed `FAILED: ...` to stderr on a failing git invocation but still exited 0 - now propagate git's exit code so CI/automation relying on rtk's exit status can detect the failure
+* **diff:** route the `-q`/`--quiet` "files differ" exit(1) and the advanced-flags proxy exit through a new shared `utils::exit_with_code`/`exit_with_status` helper instead of a bare `std::process::exit(1)`, consistent with how the rest of the exit-code-propagation fixes above signal failure
+* **git:** `format_status_output` validated status-line length before slicing already, but silently dropped any malformed `git status --porcelain` line under 3 bytes (or landing on a non-UTF8-boundary); malformed lines are now surfaced verbatim under a "❓ Unparsed" section instead of vanishing
+* **git:** `compact_diff` synthesized an empty `@@  @@` hunk header (discarding the original line) when a `@@ ... @@` header was malformed/missing its closing marker; now passes the line through unmodified in that case
+* **grep:** the system-`grep` fallback path (used when `rg` isn't installed) silently dropped any output line that didn't match the expected `N:content`/`N-content` shape; such lines are now surfaced with an `rtk grep: unparsed line from <file>: ...` warning on stderr instead of vanishing
+* **container:** replaced the `x.is_none() || x.unwrap()` pattern in the kubectl pods/services JSON handling (fragile - panics if the short-circuit `||` behavior is ever disturbed by a refactor) with a `non_empty_items` helper using `Option::filter`, preserving identical behavior
+* **pip:** `filter_pip_list` looked up `by_letter.get(letter).unwrap()` for a key it had just grouped by (currently unreachable, but one stray refactor from a panic) - now falls back to an empty package list via `unwrap_or`
+* **hooks:** `rtk-rewrite.sh`'s `head -N file` → `rtk read file --max-lines N` rewrite extracted the file path via `sed` and spliced it back into the rewritten command unquoted; a path containing shell metacharacters (spaces, `*`, `?`, `[ ]`) would then be word-split/glob-expanded when the rewritten command was executed. Rewritten to use bash's own `[[ =~ ]]`/`BASH_REMATCH` capture with the extracted path double-quoted in the reconstructed command; added a metacharacter-path regression test to `test-rtk-rewrite.sh`
+
 ## [0.16.1] (fork: ollorin/rtk, branch fix/proxy-robustness)
 
 ### Bug Fixes
