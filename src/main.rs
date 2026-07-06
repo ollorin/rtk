@@ -272,7 +272,26 @@ enum Commands {
         /// Filter by file type (e.g., ts, py, rust)
         #[arg(short = 't', long)]
         file_type: Option<String>,
-        /// Extra ripgrep arguments (e.g., -i, -A 3, -w, --glob)
+        /// Show N lines of trailing context after each match (like grep -A)
+        #[arg(short = 'A', long = "after-context")]
+        after_context: Option<usize>,
+        /// Show N lines of leading context before each match (like grep -B)
+        #[arg(short = 'B', long = "before-context")]
+        before_context: Option<usize>,
+        /// Show N lines of context around each match (like grep -C)
+        #[arg(short = 'C', long = "context")]
+        context: Option<usize>,
+        /// Recursive search (default behavior for rtk grep; accepted for
+        /// grep/rg command-line compatibility, has no effect)
+        #[arg(short = 'r', long = "recursive")]
+        recursive: bool,
+        /// Only search files matching this glob (e.g. --include='*.js')
+        #[arg(long = "include")]
+        include: Option<String>,
+        /// Skip files matching this glob (e.g. --exclude='*.test.js')
+        #[arg(long = "exclude")]
+        exclude: Option<String>,
+        /// Extra ripgrep arguments (e.g., -i, -w); passed through verbatim
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         extra_args: Vec<String>,
     },
@@ -849,7 +868,31 @@ enum GoCommands {
     Other(Vec<OsString>),
 }
 
+/// Restore the default SIGPIPE disposition on Unix.
+///
+/// Rust's standard runtime ignores SIGPIPE (SIG_IGN) at startup, which means
+/// writes to a closed pipe (e.g. `rtk proxy <big output> | head`) return an
+/// `Err(BrokenPipe)` instead of terminating the process via signal. Because
+/// most of rtk's output paths use `print!`/`println!`, which panic on write
+/// errors, a downstream reader closing the pipe early (like `head`) causes a
+/// Rust panic (and, with `panic = "abort"`, a SIGABRT) instead of a clean
+/// exit. Restoring SIG_DFL makes rtk behave like standard Unix tools
+/// (ripgrep, grep, cat, ...): the process is terminated by the signal itself
+/// with the conventional 128+13=141 exit code, and no panic/backtrace noise
+/// is printed.
+#[cfg(unix)]
+fn restore_default_sigpipe() {
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+}
+
+#[cfg(not(unix))]
+fn restore_default_sigpipe() {}
+
 fn main() -> Result<()> {
+    restore_default_sigpipe();
+
     let cli = Cli::parse();
 
     match cli.command {
@@ -1108,8 +1151,19 @@ fn main() -> Result<()> {
             max,
             context_only,
             file_type,
+            after_context,
+            before_context,
+            context,
+            recursive: _, // rg is always recursive; flag accepted for compatibility only
+            include,
+            exclude,
             extra_args,
         } => {
+            let (before, after) = match context {
+                Some(c) => (before_context.unwrap_or(c), after_context.unwrap_or(c)),
+                None => (before_context.unwrap_or(0), after_context.unwrap_or(0)),
+            };
+
             grep_cmd::run(
                 &pattern,
                 &path,
@@ -1117,6 +1171,10 @@ fn main() -> Result<()> {
                 max,
                 context_only,
                 file_type.as_deref(),
+                before,
+                after,
+                include.as_deref(),
+                exclude.as_deref(),
                 &extra_args,
                 cli.verbose,
             )?;
