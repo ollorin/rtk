@@ -72,30 +72,32 @@ pub fn run(
             (by_file, total, raw)
         }
         Err(_) => {
-            // rg isn't installed - fall back to system grep. This path has
-            // no JSON support, so context-line grouping is best-effort via
-            // grep's own `:`/`-` separator convention. Unlike ripgrep,
-            // GNU/BSD grep's `-r` genuinely means recursive and it
-            // natively understands `--include`/`--exclude` glob syntax, so
-            // (unlike the rg branch) we pass these through verbatim rather
-            // than translating them.
-            let mut fallback = Command::new("grep");
-            fallback.args(["-rn", pattern, path]);
-            if before_context > 0 {
-                fallback.arg(format!("-B{}", before_context));
-            }
-            if after_context > 0 {
-                fallback.arg(format!("-A{}", after_context));
-            }
-            if let Some(inc) = include {
-                fallback.arg(format!("--include={}", inc));
-            }
-            if let Some(exc) = exclude {
-                fallback.arg(format!("--exclude={}", exc));
-            }
-            let output = fallback.output().context("grep/rg failed")?;
-            let raw = String::from_utf8_lossy(&output.stdout).to_string();
-            let (by_file, total) = parse_text_grep(&raw);
+            // rg isn't installed - fall back to system grep. Unlike
+            // ripgrep, GNU/BSD grep's `-r` genuinely means recursive and
+            // it natively understands `--include`/`--exclude` glob
+            // syntax, so (unlike the rg branch) we pass these through
+            // verbatim rather than translating them.
+            //
+            // Matching/context lines are parsed per-file (list matching
+            // files first via `grep -rl`, then re-grep each file
+            // individually) rather than from one combined recursive
+            // `grep -rn` invocation. A single combined invocation prefixes
+            // every line with "path:line:content" / "path-line-content",
+            // and naively splitting on ':'/'-' to recover the line number
+            // breaks as soon as the path itself contains a hyphen (e.g.
+            // "/tmp/rtk-verify/..." or any kebab-case directory) - grep
+            // -A/-B context lines for such paths were silently dropped.
+            // Grepping one file at a time removes the path prefix
+            // entirely, so the line is always just "N:content"/"N-content"
+            // with the number unambiguously at the very start.
+            let (by_file, total, raw) = run_grep_fallback(
+                pattern,
+                path,
+                before_context,
+                after_context,
+                include,
+                exclude,
+            )?;
             (by_file, total, raw)
         }
     };
@@ -193,42 +195,93 @@ fn parse_rg_json(raw: &str) -> (HashMap<String, Vec<FileLine>>, usize) {
     (by_file, total)
 }
 
-/// Best-effort parser for plain-text grep output (used only when `rg` is
-/// not installed and we fall back to system `grep`). Recognizes GNU grep's
-/// `file:line:content` (match) and `file-line-content` (context) forms.
-fn parse_text_grep(raw: &str) -> (HashMap<String, Vec<FileLine>>, usize) {
+/// System-`grep` fallback used when `rg` isn't installed: list matching
+/// files first, then re-grep each one individually so match/context lines
+/// never carry a "path:" prefix to disambiguate (see the long comment at
+/// the call site for why that matters).
+fn run_grep_fallback(
+    pattern: &str,
+    path: &str,
+    before_context: usize,
+    after_context: usize,
+    include: Option<&str>,
+    exclude: Option<&str>,
+) -> Result<(HashMap<String, Vec<FileLine>>, usize, String)> {
+    let mut list_cmd = Command::new("grep");
+    list_cmd.args(["-rl", pattern, path]);
+    if let Some(inc) = include {
+        list_cmd.arg(format!("--include={}", inc));
+    }
+    if let Some(exc) = exclude {
+        list_cmd.arg(format!("--exclude={}", exc));
+    }
+    let list_output = list_cmd.output().context("grep/rg failed")?;
+    let files_raw = String::from_utf8_lossy(&list_output.stdout).to_string();
+
     let mut by_file: HashMap<String, Vec<FileLine>> = HashMap::new();
     let mut total = 0;
+    let mut raw_output = String::new();
 
-    for line in raw.lines() {
-        if line == "--" {
-            continue; // group separator between non-contiguous context blocks
+    for file in files_raw.lines() {
+        let mut per_file = Command::new("grep");
+        per_file.args(["-n", pattern, file]);
+        if before_context > 0 {
+            per_file.arg(format!("-B{}", before_context));
         }
+        if after_context > 0 {
+            per_file.arg(format!("-A{}", after_context));
+        }
+        let output = match per_file.output() {
+            Ok(o) => o,
+            Err(_) => continue,
+        };
+        let text = String::from_utf8_lossy(&output.stdout).to_string();
+        raw_output.push_str(&text);
 
-        let parts: Vec<&str> = line.splitn(3, ':').collect();
-        if parts.len() == 3 {
-            if let Ok(ln) = parts[1].parse::<usize>() {
-                total += 1;
-                by_file
-                    .entry(parts[0].to_string())
-                    .or_default()
-                    .push((ln, parts[2].to_string(), true));
-                continue;
+        for line in text.lines() {
+            if line == "--" {
+                continue; // separator between non-contiguous context blocks
             }
-        }
-
-        let parts: Vec<&str> = line.splitn(3, '-').collect();
-        if parts.len() == 3 {
-            if let Ok(ln) = parts[1].parse::<usize>() {
+            if let Some((line_num, content, is_match)) = parse_unprefixed_grep_line(line) {
+                if is_match {
+                    total += 1;
+                }
                 by_file
-                    .entry(parts[0].to_string())
+                    .entry(file.to_string())
                     .or_default()
-                    .push((ln, parts[2].to_string(), false));
+                    .push((line_num, content, is_match));
             }
         }
     }
 
-    (by_file, total)
+    Ok((by_file, total, raw_output))
+}
+
+/// Parse a single-file grep output line with no filename prefix:
+/// `N:content` (match) or `N-content` (context). The line number is always
+/// an unambiguous run of ASCII digits at the very start, so this never
+/// needs to guess where a path ends the way parsing combined
+/// `path:N:content` output does.
+fn parse_unprefixed_grep_line(line: &str) -> Option<(usize, String, bool)> {
+    let mut end_digits = 0;
+    for c in line.chars() {
+        if c.is_ascii_digit() {
+            end_digits += c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if end_digits == 0 {
+        return None;
+    }
+    let mut rest = line[end_digits..].chars();
+    let sep = rest.next()?;
+    if sep != ':' && sep != '-' {
+        return None;
+    }
+    let line_num: usize = line[..end_digits].parse().ok()?;
+    let content = &line[end_digits + sep.len_utf8()..];
+    Some((line_num, content.to_string(), sep == ':'))
 }
 
 /// Build the compact, token-optimized display string from grouped matches.
@@ -467,12 +520,74 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_text_grep_fallback_match_and_context() {
-        let raw = "file.rs-5-before\nfile.rs:6:matched\nfile.rs-7-after\n";
-        let (by_file, total) = parse_text_grep(raw);
-        assert_eq!(total, 1);
-        let entries = &by_file["file.rs"];
-        assert_eq!(entries.len(), 3);
+    fn test_parse_unprefixed_grep_line_match_and_context() {
+        assert_eq!(
+            parse_unprefixed_grep_line("6:matched line"),
+            Some((6, "matched line".to_string(), true))
+        );
+        assert_eq!(
+            parse_unprefixed_grep_line("7-context line"),
+            Some((7, "context line".to_string(), false))
+        );
+        assert_eq!(parse_unprefixed_grep_line("--"), None);
+        assert_eq!(parse_unprefixed_grep_line("not a grep line"), None);
+    }
+
+    #[test]
+    fn test_parse_unprefixed_grep_line_does_not_confuse_hyphenated_content() {
+        // The whole point of the unprefixed-line design: content that
+        // itself contains hyphens (e.g. a path fragment or kebab-case
+        // identifier) must not break line-number extraction, since the
+        // separator search only looks at the boundary right after the
+        // leading digit run.
+        assert_eq!(
+            parse_unprefixed_grep_line("4-some-kebab-case-content"),
+            Some((4, "some-kebab-case-content".to_string(), false))
+        );
+        assert_eq!(
+            parse_unprefixed_grep_line("12:path/to/rtk-verify/thing"),
+            Some((12, "path/to/rtk-verify/thing".to_string(), true))
+        );
+    }
+
+    #[test]
+    fn test_run_grep_fallback_handles_hyphenated_search_path() {
+        // Regression test: the combined `grep -rn` output used to be
+        // parsed by splitting on ':'/'-' against the FULL "path:line:
+        // content" line, which broke as soon as the search path itself
+        // contained a hyphen (very common - e.g. this fixture directory
+        // name below, or real-world paths like "~/rtk-verify"). Context
+        // lines were silently dropped in that case. `run_grep_fallback`
+        // sidesteps this by grepping each matched file individually so
+        // the path is never part of the line being parsed.
+        let dir = std::env::temp_dir().join(format!(
+            "rtk-grep-fallback-hyphen-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("fixture.txt");
+        std::fs::write(&file, "a\nb\nname=foo\nc\nd\n").unwrap();
+
+        let (by_file, total, _raw) =
+            run_grep_fallback("name", dir.to_str().unwrap(), 0, 2, None, None).unwrap();
+
+        assert_eq!(total, 1, "exactly one match line");
+        let entries = by_file
+            .values()
+            .next()
+            .expect("one file should have entries");
+        // Match line + 2 lines of trailing context (-A2) = 3 entries total.
+        assert_eq!(
+            entries.len(),
+            3,
+            "context lines must not be dropped just because the search \
+             path contains a hyphen; entries: {entries:?}"
+        );
+        let matches: Vec<_> = entries.iter().filter(|(_, _, m)| *m).collect();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].1, "name=foo");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // --- Integration tests exercising the real `rg` binary end-to-end.

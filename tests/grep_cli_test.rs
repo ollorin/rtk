@@ -42,6 +42,12 @@ fn grep_accepts_context_flags_before_pattern() {
     assert_eq!(code, 0, "stderr: {stderr}");
     assert!(!stdout.contains("unexpected argument"));
     assert!(stdout.contains("TARGET_LINE"), "stdout: {stdout}");
+    // The -A2 trailing context lines (line4, line5) must actually be
+    // rendered, not just accepted-and-ignored. This is what the naive
+    // combined-output text parser got wrong when the search path itself
+    // contained a hyphen (e.g. this very temp dir, "rtk-cli-ctx-<pid>").
+    assert!(stdout.contains("line4"), "stdout: {stdout}");
+    assert!(stdout.contains("line5"), "stdout: {stdout}");
 
     // Attached numeric form: -A2 already covered above; also check -B/-C.
     let (stdout2, stderr2, code2) = run_rtk(&[
