@@ -200,15 +200,15 @@ fn kubectl_pods(args: &[String], _verbose: u8) -> Result<()> {
         }
     };
 
-    let items = json["items"].as_array();
-    if items.is_none() || items.unwrap().is_empty() {
-        rtk.push_str("☸️  No pods found");
-        println!("{}", rtk);
-        timer.track("kubectl get pods", "rtk kubectl pods", &raw, &rtk);
-        return Ok(());
-    }
-
-    let pods = items.unwrap();
+    let pods = match non_empty_items(&json) {
+        Some(items) => items,
+        None => {
+            rtk.push_str("☸️  No pods found");
+            println!("{}", rtk);
+            timer.track("kubectl get pods", "rtk kubectl pods", &raw, &rtk);
+            return Ok(());
+        }
+    };
     let (mut running, mut pending, mut failed, mut restarts_total) = (0, 0, 0, 0i64);
     let mut issues: Vec<String> = Vec::new();
 
@@ -301,15 +301,15 @@ fn kubectl_services(args: &[String], _verbose: u8) -> Result<()> {
         }
     };
 
-    let items = json["items"].as_array();
-    if items.is_none() || items.unwrap().is_empty() {
-        rtk.push_str("☸️  No services found");
-        println!("{}", rtk);
-        timer.track("kubectl get svc", "rtk kubectl svc", &raw, &rtk);
-        return Ok(());
-    }
-
-    let services = items.unwrap();
+    let services = match non_empty_items(&json) {
+        Some(items) => items,
+        None => {
+            rtk.push_str("☸️  No services found");
+            println!("{}", rtk);
+            timer.track("kubectl get svc", "rtk kubectl svc", &raw, &rtk);
+            return Ok(());
+        }
+    };
     rtk.push_str(&format!("☸️  {} services:\n", services.len()));
 
     for svc in services.iter().take(15) {
@@ -381,6 +381,16 @@ fn kubectl_logs(args: &[String], _verbose: u8) -> Result<()> {
     Ok(())
 }
 
+/// Extract a non-empty `items` array from a `kubectl get ... -o json`
+/// response. Returns `None` both when the field is missing/not-an-array
+/// *and* when it's an empty array, so callers can treat "no items" as one
+/// case with an `if let`/`match` instead of the fragile
+/// `x.is_none() || x.unwrap()` pattern (which panics if the boolean-or
+/// short-circuit logic is ever disturbed by a refactor).
+fn non_empty_items(json: &serde_json::Value) -> Option<&Vec<serde_json::Value>> {
+    json["items"].as_array().filter(|items| !items.is_empty())
+}
+
 fn compact_ports(ports: &str) -> String {
     if ports.is_empty() {
         return "-".to_string();
@@ -425,6 +435,37 @@ pub fn run_docker_passthrough(args: &[OsString], verbose: u8) -> Result<()> {
         std::process::exit(status.code().unwrap_or(1));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn test_non_empty_items_missing_field() {
+        let v = json!({"apiVersion": "v1"});
+        assert!(non_empty_items(&v).is_none());
+    }
+
+    #[test]
+    fn test_non_empty_items_empty_array() {
+        let v = json!({"items": []});
+        assert!(non_empty_items(&v).is_none());
+    }
+
+    #[test]
+    fn test_non_empty_items_wrong_type() {
+        let v = json!({"items": "not-an-array"});
+        assert!(non_empty_items(&v).is_none());
+    }
+
+    #[test]
+    fn test_non_empty_items_present() {
+        let v = json!({"items": [{"metadata": {"name": "pod-a"}}]});
+        let items = non_empty_items(&v).expect("items present");
+        assert_eq!(items.len(), 1);
+    }
 }
 
 /// Runs an unsupported kubectl subcommand by passing it through directly
