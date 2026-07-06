@@ -34,6 +34,13 @@ pub fn run(command: &str, verbose: u8) -> Result<()> {
     let summary = summarize_output(&raw, command, output.status.success());
     println!("{}", summary);
     timer.track(command, "rtk summary", &raw, &summary);
+
+    // The summary already renders a ❌/✅ icon based on this; make the
+    // process exit code agree with it instead of always reporting success.
+    if !output.status.success() {
+        crate::utils::exit_with_status(output.status);
+    }
+
     Ok(())
 }
 

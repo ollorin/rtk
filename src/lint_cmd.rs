@@ -150,7 +150,9 @@ pub fn run(args: &[String], verbose: u8) -> Result<()> {
                 stderr.lines().take(5).collect::<Vec<_>>().join("\n")
             );
         }
-        return Ok(());
+        // A signal-killed linter is a failure, not a successful run with no
+        // findings - don't let rtk report exit code 0 for it.
+        crate::utils::exit_with_status(output.status);
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -181,6 +183,13 @@ pub fn run(args: &[String], verbose: u8) -> Result<()> {
         &raw,
         &filtered,
     );
+
+    // Linters conventionally exit non-zero when issues are found (or the
+    // tool itself errored); propagate that so `rtk lint` behaves like the
+    // linter it wraps for CI/automation instead of always reporting 0.
+    if !output.status.success() {
+        crate::utils::exit_with_status(output.status);
+    }
 
     Ok(())
 }

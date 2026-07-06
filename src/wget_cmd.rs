@@ -45,6 +45,8 @@ pub fn run(url: &str, args: &[String], verbose: u8) -> Result<()> {
         let msg = format!("⬇️ {} FAILED: {}", compact_url(url), error);
         println!("{}", msg);
         timer.track(&format!("wget {}", url), "rtk wget", &raw_output, &msg);
+        // The message already says FAILED; don't also report exit code 0.
+        crate::utils::exit_with_status(output.status);
     }
 
     Ok(())
@@ -107,6 +109,7 @@ pub fn run_stdout(url: &str, args: &[String], verbose: u8) -> Result<()> {
         let msg = format!("⬇️ {} FAILED: {}", compact_url(url), error);
         println!("{}", msg);
         timer.track(&format!("wget -O - {}", url), "rtk wget -o", &stderr, &msg);
+        crate::utils::exit_with_status(output.status);
     }
 
     Ok(())
