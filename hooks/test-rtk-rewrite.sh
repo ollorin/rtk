@@ -193,9 +193,25 @@ test_rewrite "docker exec -it db psql" \
   "docker exec -it db psql" \
   "rtk docker exec -it db psql"
 
-test_rewrite "find with -name" \
+test_rewrite "find with -name (not rewritten: rtk find can't express -name)" \
   "find . -name '*.ts'" \
-  "rtk find . -name '*.ts'"
+  ""
+
+test_rewrite "find with -maxdepth (not rewritten: would break as rtk find -m/--max)" \
+  "find . -maxdepth 2 -name '*.ts'" \
+  ""
+
+test_rewrite "find with -type (not rewritten: rtk find's -t means something different)" \
+  "find . -type f" \
+  ""
+
+test_rewrite "find with -exec (not rewritten: no rtk find equivalent)" \
+  "find . -name '*.log' -exec rm {} \\;" \
+  ""
+
+test_rewrite "find bare path (still rewritten: safe, no unsupported flags)" \
+  "find ." \
+  "rtk find ."
 
 test_rewrite "tree src/" \
   "tree src/" \

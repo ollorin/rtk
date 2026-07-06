@@ -110,7 +110,17 @@ elif echo "$MATCH_CMD" | grep -qE '^ls([[:space:]]|$)'; then
   REWRITTEN="${ENV_PREFIX}$(echo "$CMD_BODY" | sed 's/^ls/rtk ls/')"
 elif echo "$MATCH_CMD" | grep -qE '^tree([[:space:]]|$)'; then
   REWRITTEN="${ENV_PREFIX}$(echo "$CMD_BODY" | sed 's/^tree/rtk tree/')"
-elif echo "$MATCH_CMD" | grep -qE '^find[[:space:]]+'; then
+elif echo "$MATCH_CMD" | grep -qE '^find[[:space:]]+' && ! echo "$MATCH_CMD" | grep -qE -- '-maxdepth|-mindepth|-type|-iname|-name|-mtime|-mmin|-newer|-perm|-size|-exec|-delete|-prune|-regex|-empty|-links|-user|-group|-print0'; then
+  # rtk find takes its search glob as the first POSITIONAL argument
+  # (`rtk find <glob> [path]`), unlike GNU/BSD find's `<path> -name <glob>`
+  # flag-based syntax. A blind `find` -> `rtk find` prefix rewrite silently
+  # broke any invocation using flags rtk find doesn't understand this way
+  # (e.g. `find . -maxdepth 2 -name '*.ts'` misparsed `-maxdepth` as rtk
+  # find's own `-m`/`--max` short option, and `-name`/`-iname` aren't
+  # recognized at all). Only rewrite the truly flag-free form
+  # (`find <path>`, which happens to map correctly since rtk find treats a
+  # bare "." pattern as match-all); anything using find's own flags is left
+  # to run as native find so it isn't silently broken.
   REWRITTEN="${ENV_PREFIX}$(echo "$CMD_BODY" | sed 's/^find /rtk find /')"
 elif echo "$MATCH_CMD" | grep -qE '^diff[[:space:]]+'; then
   REWRITTEN="${ENV_PREFIX}$(echo "$CMD_BODY" | sed 's/^diff /rtk diff /')"
