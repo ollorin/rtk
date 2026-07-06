@@ -54,7 +54,11 @@ pub fn run(
         return Ok(());
     }
 
-    // Files differ - in quiet mode, report and exit with code 1
+    // Files differ - in quiet mode, report and exit with code 1 (matching
+    // the conventional `diff -q` exit-code contract). Routed through the
+    // shared exit helper (rather than a bare `std::process::exit(1)`) so
+    // all of rtk's "print result, then propagate a failure exit code"
+    // call sites go through one place.
     if quiet {
         println!("Files {} and {} differ", file1.display(), file2.display());
         timer.track(
@@ -63,7 +67,7 @@ pub fn run(
             &raw,
             "Files differ",
         );
-        std::process::exit(1);
+        crate::utils::exit_with_code(1);
     }
 
     rtk.push_str(&format!("📊 {} → {}\n", file1.display(), file2.display()));
@@ -478,5 +482,5 @@ pub fn run_proxy(
     );
 
     // Exit with same code as diff
-    std::process::exit(output.status.code().unwrap_or(1));
+    crate::utils::exit_with_status(output.status);
 }
