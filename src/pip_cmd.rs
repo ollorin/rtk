@@ -195,7 +195,12 @@ fn filter_pip_list(output: &str) -> String {
     letters.sort();
 
     for letter in letters {
-        let pkgs = by_letter.get(letter).unwrap();
+        // `letter` always originates from `by_letter.keys()` above, so this
+        // lookup can't actually miss today - but a HashMap lookup that
+        // *assumes* its key exists is one stray refactor away from a panic.
+        // Fall back to an empty slice instead of unwrapping.
+        let empty: Vec<&Package> = Vec::new();
+        let pkgs = by_letter.get(letter).unwrap_or(&empty);
         result.push_str(&format!("\n[{}]\n", letter.to_uppercase()));
 
         for pkg in pkgs.iter().take(10) {
