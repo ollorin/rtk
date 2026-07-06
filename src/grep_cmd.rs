@@ -238,23 +238,54 @@ fn run_grep_fallback(
         let text = String::from_utf8_lossy(&output.stdout).to_string();
         raw_output.push_str(&text);
 
-        for line in text.lines() {
-            if line == "--" {
-                continue; // separator between non-contiguous context blocks
-            }
-            if let Some((line_num, content, is_match)) = parse_unprefixed_grep_line(line) {
-                if is_match {
-                    total += 1;
-                }
-                by_file
-                    .entry(file.to_string())
-                    .or_default()
-                    .push((line_num, content, is_match));
-            }
+        let (entries, match_count, unparsed) = parse_grep_fallback_lines(&text);
+        total += match_count;
+        if !entries.is_empty() {
+            by_file.entry(file.to_string()).or_default().extend(entries);
+        }
+        for line in &unparsed {
+            // Line didn't match the expected `N:content`/`N-content` shape.
+            // Never silently lose it - warn so the omission is visible
+            // rather than invisible.
+            eprintln!("rtk grep: unparsed line from {}: {}", file, line);
+        }
+        if !unparsed.is_empty() {
+            eprintln!(
+                "rtk grep: {} unparsed line(s) in {} (shown above, excluded from match count)",
+                unparsed.len(),
+                file
+            );
         }
     }
 
     Ok((by_file, total, raw_output))
+}
+
+/// Parse one file's worth of `grep -n [-A/-B]` output (no filename prefix)
+/// into (matched/context entries, match count, unparsed lines). Pure
+/// function so the "never silently drop an unparsed line" behavior can be
+/// tested without spawning `grep`.
+fn parse_grep_fallback_lines(text: &str) -> (Vec<FileLine>, usize, Vec<String>) {
+    let mut entries = Vec::new();
+    let mut total = 0;
+    let mut unparsed = Vec::new();
+
+    for line in text.lines() {
+        if line == "--" {
+            continue; // separator between non-contiguous context blocks
+        }
+        match parse_unprefixed_grep_line(line) {
+            Some((line_num, content, is_match)) => {
+                if is_match {
+                    total += 1;
+                }
+                entries.push((line_num, content, is_match));
+            }
+            None => unparsed.push(line.to_string()),
+        }
+    }
+
+    (entries, total, unparsed)
 }
 
 /// Parse a single-file grep output line with no filename prefix:
@@ -548,6 +579,37 @@ mod tests {
             parse_unprefixed_grep_line("12:path/to/rtk-verify/thing"),
             Some((12, "path/to/rtk-verify/thing".to_string(), true))
         );
+    }
+
+    #[test]
+    fn test_parse_grep_fallback_lines_well_formed() {
+        let text = "6:matched line\n5-before line\n7-after line\n";
+        let (entries, total, unparsed) = parse_grep_fallback_lines(text);
+        assert_eq!(total, 1);
+        assert_eq!(entries.len(), 3);
+        assert!(unparsed.is_empty());
+    }
+
+    #[test]
+    fn test_parse_grep_fallback_lines_unparseable_are_never_dropped() {
+        // A line that doesn't start with a digit run + ':'/'-' separator
+        // (e.g. a binary-file notice, or any oddball grep output) must be
+        // surfaced as "unparsed" rather than silently vanishing.
+        let text = "6:matched line\nBinary file src/blob.bin matches\n7-after line\n";
+        let (entries, total, unparsed) = parse_grep_fallback_lines(text);
+        assert_eq!(total, 1);
+        assert_eq!(entries.len(), 2, "the two parseable lines are kept");
+        assert_eq!(unparsed.len(), 1);
+        assert_eq!(unparsed[0], "Binary file src/blob.bin matches");
+    }
+
+    #[test]
+    fn test_parse_grep_fallback_lines_separator_still_skipped() {
+        let text = "6:matched line\n--\n10:another match\n";
+        let (entries, total, unparsed) = parse_grep_fallback_lines(text);
+        assert_eq!(total, 2);
+        assert_eq!(entries.len(), 2);
+        assert!(unparsed.is_empty(), "'--' separator is not an unparsed line");
     }
 
     #[test]
