@@ -239,6 +239,30 @@ test_rewrite "kubectl apply -f deploy.yaml" \
 
 echo ""
 
+# ---- SECTION: head -> rtk read ----
+echo "--- head -> rtk read ---"
+test_rewrite "head -N file" \
+  "head -20 src/main.rs" \
+  'rtk read "src/main.rs" --max-lines 20'
+
+test_rewrite "head --lines=N file" \
+  "head --lines=15 src/main.rs" \
+  'rtk read "src/main.rs" --max-lines 15'
+
+test_rewrite "head -N file with glob/regex metacharacters in path (must not misfire)" \
+  "head -5 src/file[1]-report*.txt" \
+  'rtk read "src/file[1]-report*.txt" --max-lines 5'
+
+test_rewrite "head -N file with spaces in path (must stay one argument)" \
+  "head -3 src/my notes.txt" \
+  'rtk read "src/my notes.txt" --max-lines 3'
+
+test_rewrite "head with no line count (not rewritten: no explicit -N/--lines=N)" \
+  "head src/main.rs" \
+  ""
+
+echo ""
+
 # ---- SECTION: New git commands ----
 echo "--- New git commands ---"
 test_rewrite "git checkout feature" \

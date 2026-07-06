@@ -127,14 +127,22 @@ elif echo "$MATCH_CMD" | grep -qE '^diff[[:space:]]+'; then
 elif echo "$MATCH_CMD" | grep -qE '^head[[:space:]]+'; then
   # Transform: head -N file → rtk read file --max-lines N
   # Also handle: head --lines=N file
-  if echo "$MATCH_CMD" | grep -qE '^head[[:space:]]+-[0-9]+[[:space:]]+'; then
-    LINES=$(echo "$MATCH_CMD" | sed -E 's/^head +-([0-9]+) +.+$/\1/')
-    FILE=$(echo "$MATCH_CMD" | sed -E 's/^head +-[0-9]+ +(.+)$/\1/')
-    REWRITTEN="${ENV_PREFIX}rtk read $FILE --max-lines $LINES"
-  elif echo "$MATCH_CMD" | grep -qE '^head[[:space:]]+--lines=[0-9]+[[:space:]]+'; then
-    LINES=$(echo "$MATCH_CMD" | sed -E 's/^head +--lines=([0-9]+) +.+$/\1/')
-    FILE=$(echo "$MATCH_CMD" | sed -E 's/^head +--lines=[0-9]+ +(.+)$/\1/')
-    REWRITTEN="${ENV_PREFIX}rtk read $FILE --max-lines $LINES"
+  #
+  # File paths are captured with bash's own [[ =~ ]] regex match and
+  # BASH_REMATCH (not `sed`), and double-quoted when the command is
+  # rebuilt. A previous version extracted LINES/FILE via `sed` and spliced
+  # $FILE back into REWRITTEN unquoted; a path containing shell metacharacters
+  # (spaces, *, ?, [ ]) would then be word-split/glob-expanded when the
+  # rewritten command was later executed instead of being treated as one
+  # literal argument.
+  if [[ "$MATCH_CMD" =~ ^head[[:space:]]+-([0-9]+)[[:space:]]+(.+)$ ]]; then
+    LINES="${BASH_REMATCH[1]}"
+    FILE="${BASH_REMATCH[2]}"
+    REWRITTEN="${ENV_PREFIX}rtk read \"$FILE\" --max-lines $LINES"
+  elif [[ "$MATCH_CMD" =~ ^head[[:space:]]+--lines=([0-9]+)[[:space:]]+(.+)$ ]]; then
+    LINES="${BASH_REMATCH[1]}"
+    FILE="${BASH_REMATCH[2]}"
+    REWRITTEN="${ENV_PREFIX}rtk read \"$FILE\" --max-lines $LINES"
   fi
 
 # --- JS/TS tooling (added: npm run, npm test, vue-tsc) ---
